@@ -432,20 +432,12 @@ func DownloadSubscription(subURL string, proxyPort, apiPort int, tunMode bool) (
 	}
 
 	data, _ := io.ReadAll(resp.Body)
-	s := strings.TrimSpace(string(data))
 
 	info := parseSubscriptionInfo(subURL, resp.Header)
 
-	var configData []byte
-
-	if strings.HasPrefix(s, "proxies:") || strings.HasPrefix(s, "mixed-port:") {
-		configData = replaceDNSInConfig(data, proxyPort, apiPort)
-	} else {
-		nodes := parseSubscriptionContent(s)
-		if len(nodes) == 0 {
-			return nil, info, fmt.Errorf("no valid nodes found in subscription")
-		}
-		configData = []byte(buildConfig(nodes, proxyPort, apiPort, tunMode))
+	configData, err := buildConfigFromSubscription(data, proxyPort, apiPort, tunMode)
+	if err != nil {
+		return nil, info, err
 	}
 
 	if err := validation.ValidateConfig(configData); err != nil {
@@ -456,6 +448,21 @@ func DownloadSubscription(subURL string, proxyPort, apiPort int, tunMode bool) (
 		return nil, SubscriptionInfo{}, err
 	}
 	return data, info, nil
+}
+
+// buildConfigFromSubscription turns raw subscription content into a valid clash
+// config. A full config (YAML mapping with a proxies section) is kept and only
+// its DNS section is replaced; otherwise the content is treated as node links.
+func buildConfigFromSubscription(content []byte, proxyPort, apiPort int, tunMode bool) ([]byte, error) {
+	if validation.IsFullConfig(content) {
+		return replaceDNSInConfig(content, proxyPort, apiPort), nil
+	}
+
+	nodes := parseSubscriptionContent(strings.TrimSpace(string(content)))
+	if len(nodes) == 0 {
+		return nil, fmt.Errorf("no valid nodes found in subscription")
+	}
+	return []byte(buildConfig(nodes, proxyPort, apiPort, tunMode)), nil
 }
 
 func parseSubscriptionContent(content string) []string {
@@ -568,11 +575,13 @@ func replaceDNSInConfig(configData []byte, proxyPort, apiPort int) []byte {
 			}
 		}
 		if insertIdx > 0 {
-			// Insert DNS config
-			newResult := result[:insertIdx]
-			newResult = append(newResult, safeDNS)
-			newResult = append(newResult, result[insertIdx:]...)
-			result = newResult
+			// Insert DNS config (build a fresh slice to avoid aliasing result's
+			// backing array, which would duplicate the inserted block).
+			out := make([]string, 0, len(result)+1)
+			out = append(out, result[:insertIdx]...)
+			out = append(out, safeDNS)
+			out = append(out, result[insertIdx:]...)
+			result = out
 		}
 	}
 
@@ -649,19 +658,15 @@ func ProcessConfigForTUN(configData []byte, enableTUN bool) []byte {
     - any:53`
 
 	lines := strings.Split(content, "\n")
+
+	// Strip any existing tun block (top-level "tun:" and its indented children).
 	var result []string
 	skipTUN := false
-	tunFound := false
-
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
 		if trimmed == "tun:" || strings.HasPrefix(trimmed, "tun:") {
 			skipTUN = true
-			tunFound = true
-			if enableTUN {
-				result = append(result, tunConfig)
-			}
 			continue
 		}
 
@@ -676,21 +681,50 @@ func ProcessConfigForTUN(configData []byte, enableTUN bool) []byte {
 		result = append(result, line)
 	}
 
-	if enableTUN && !tunFound {
-		for i, line := range result {
-			if strings.TrimSpace(line) == "enable: false" && i > 0 {
-				if strings.Contains(result[i-1], "dns:") {
-					newResult := result[:i+1]
-					newResult = append(newResult, tunConfig)
-					newResult = append(newResult, result[i+1:]...)
-					result = newResult
+	if !enableTUN {
+		return []byte(strings.Join(result, "\n"))
+	}
+
+	insertAt := tunInsertIndex(result)
+	out := make([]string, 0, len(result)+1)
+	out = append(out, result[:insertAt]...)
+	out = append(out, tunConfig)
+	out = append(out, result[insertAt:]...)
+	return []byte(strings.Join(out, "\n"))
+}
+
+// tunInsertIndex returns the index where the tun block should be inserted:
+// right after the dns section, or after the basic header when there is no dns.
+func tunInsertIndex(lines []string) int {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "dns:" || strings.HasPrefix(trimmed, "dns:") {
+			j := i + 1
+			for j < len(lines) {
+				l := lines[j]
+				if !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") && strings.TrimSpace(l) != "" {
 					break
 				}
+				j++
 			}
+			return j
 		}
 	}
 
-	return []byte(strings.Join(result, "\n"))
+	insertAt := 0
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "mixed-port:") || strings.HasPrefix(trimmed, "port:") ||
+			strings.HasPrefix(trimmed, "allow-lan:") || strings.HasPrefix(trimmed, "mode:") ||
+			strings.HasPrefix(trimmed, "log-level:") || strings.HasPrefix(trimmed, "external-controller:") {
+			insertAt = i + 1
+		}
+		if strings.HasPrefix(trimmed, "proxies:") || strings.HasPrefix(trimmed, "proxy-groups:") ||
+			strings.HasPrefix(trimmed, "rules:") {
+			break
+		}
+	}
+	return insertAt
 }
 
 func buildConfig(nodes []string, proxyPort, apiPort int, tunMode bool) string {

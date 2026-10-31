@@ -74,6 +74,17 @@ func ValidateConfig(configData []byte) error {
 	return nil
 }
 
+// IsFullConfig reports whether content is a complete clash config (a YAML
+// mapping that defines a proxies section) rather than a list of node links.
+func IsFullConfig(configData []byte) bool {
+	var raw map[string]interface{}
+	if err := yaml.Unmarshal(configData, &raw); err != nil {
+		return false
+	}
+	_, ok := raw["proxies"]
+	return ok
+}
+
 func GetValidationErrorMessage(err error) string {
 	var suggestions []string
 
