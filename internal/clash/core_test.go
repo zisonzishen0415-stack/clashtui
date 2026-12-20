@@ -191,6 +191,82 @@ rules:
 	}
 }
 
+func TestBuildConfigFromSubscription_FullConfigTUNEnabled(t *testing.T) {
+	content := `port: 7890
+mode: Rule
+dns:
+  enable: true
+proxies:
+  - name: "node1"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: pwd
+proxy-groups:
+  - name: Auto
+    type: select
+    proxies:
+      - "node1"
+rules:
+  - MATCH,Auto
+`
+
+	out, err := buildConfigFromSubscription([]byte(content), 7890, 9090, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s := string(out)
+	if got := countOccurrences(s, "\ntun:\n"); got != 1 {
+		t.Fatalf("expected exactly one tun block, got %d:\n%s", got, s)
+	}
+	if !strings.Contains(s, "enable: true") {
+		t.Fatalf("tun not enabled:\n%s", s)
+	}
+	for _, section := range []string{"proxies:", "proxy-groups:", "rules:"} {
+		if !strings.Contains(s, section) {
+			t.Fatalf("%s section missing:\n%s", section, s)
+		}
+	}
+}
+
+func TestBuildConfigFromSubscription_FullConfigTUNDisabled(t *testing.T) {
+	content := `port: 7890
+mode: Rule
+tun:
+  enable: true
+  stack: system
+proxies:
+  - name: "node1"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: pwd
+proxy-groups:
+  - name: Auto
+    type: select
+    proxies:
+      - "node1"
+rules:
+  - MATCH,Auto
+`
+
+	out, err := buildConfigFromSubscription([]byte(content), 7890, 9090, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s := string(out)
+	if strings.Contains(s, "tun:") {
+		t.Fatalf("tun block should be removed:\n%s", s)
+	}
+	for _, section := range []string{"proxies:", "proxy-groups:", "rules:"} {
+		if !strings.Contains(s, section) {
+			t.Fatalf("%s section missing:\n%s", section, s)
+		}
+	}
+}
+
 func TestBuildConfigFromSubscription_NodeLinks(t *testing.T) {
 	nodes := "ss://YWVzLTEyOC1nY206cHdk@1.2.3.4:443#node1"
 	out, err := buildConfigFromSubscription([]byte(nodes), 7890, 9090, false)

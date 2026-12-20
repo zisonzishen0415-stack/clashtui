@@ -455,7 +455,7 @@ func DownloadSubscription(subURL string, proxyPort, apiPort int, tunMode bool) (
 // its DNS section is replaced; otherwise the content is treated as node links.
 func buildConfigFromSubscription(content []byte, proxyPort, apiPort int, tunMode bool) ([]byte, error) {
 	if validation.IsFullConfig(content) {
-		return replaceDNSInConfig(content, proxyPort, apiPort), nil
+		return ProcessConfigForTUN(replaceDNSInConfig(content, proxyPort, apiPort), tunMode), nil
 	}
 
 	nodes := parseSubscriptionContent(strings.TrimSpace(string(content)))
